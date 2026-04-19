@@ -2,6 +2,7 @@ using iFacialMocapTrackingModule;
 using VRCFaceTracking;
 using VRCFaceTracking.Core.Library;
 using VRCFaceTracking.Core.Params.Expressions;
+using Microsoft.Extensions.Logging;
 
 public class iFacialMocapTrackingInterface : ExtTrackingModule
 {
@@ -12,6 +13,9 @@ public class iFacialMocapTrackingInterface : ExtTrackingModule
     // active tracking support
     private (bool, bool) _trackingSupported = (false, false);
 
+    private float eyeGainX = 1.0f;
+    private float eyeGainY = 1.0f;
+
     // This is the first function ran by VRCFaceTracking. Make sure to completely initialize 
     // your tracking interface or the data to be accepted by VRCFaceTracking here. This will let 
     // VRCFaceTracking know what data is available to be sent from your tracking interface at initialization.
@@ -19,20 +23,61 @@ public class iFacialMocapTrackingInterface : ExtTrackingModule
     {
         ModuleInformation.Name = "iFacialMocap";
 
-        // Example of an embedded image stream being referenced as a stream
-        var stream = GetType().Assembly.GetManifestResourceStream("VRCFT_iFacialMocap.res.logo.png");
+        string assemblyLocation = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        string assemblyDirectory = System.IO.Path.GetDirectoryName(assemblyLocation);
+        string eyeGainFile = System.IO.Path.Combine(assemblyDirectory, "eye-gain.txt");
+        Logger.LogInformation($"Looking for eye gain configuration at: {eyeGainFile}");
+
+        if (File.Exists(eyeGainFile))
+        {
+            try
+            {
+                string text = File.ReadAllText(eyeGainFile).Trim();
+                string[] parts = text.Split(' ');
+                if (parts.Length >= 2 && float.TryParse(parts[0], out float gX) && float.TryParse(parts[1], out float gY))
+                {
+                    eyeGainX = gX;
+                    eyeGainY = gY;
+                    Logger.LogInformation($"Successfully read eye-gain.txt file. Gains: X={eyeGainX}, Y={eyeGainY}");
+                }
+                else
+                {
+                    Logger.LogWarning($"Failed to parse the eye-gain.txt file. Using default gains (1.0).");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"Error reading eye-gain.txt file: {ex.Message}");
+            }
+        }
+        else
+        {
+            // It's not a problem if the file doesn't exist, create it with default values for users to modify if they want.
+            try
+            {
+                File.WriteAllText(eyeGainFile, $"{eyeGainX} {eyeGainY}");
+                Logger.LogInformation($"eye-gain.txt file not found. Created default file with gains: X={eyeGainX}, Y={eyeGainY}");
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"Error creating eye-gain.txt file: {ex.Message}");
+            }
+
+            // Example of an embedded image stream being referenced as a stream
+            var stream = GetType().Assembly.GetManifestResourceStream("VRCFT_iFacialMocap.res.logo.png");
 
 
-        // Setting the stream to be referenced by VRCFaceTracking.
-        ModuleInformation.StaticImages =
-            stream != null ? new List<Stream> { stream } : ModuleInformation.StaticImages;
+            // Setting the stream to be referenced by VRCFaceTracking.
+            ModuleInformation.StaticImages =
+                stream != null ? new List<Stream> { stream } : ModuleInformation.StaticImages;
 
-        //... Initializing module. Modify state tuple as needed (or use bool contexts to determine what should be initialized).
-        server = new iFacialMocapServer(ref Logger);
-        server.Connect();
-        // only initialize what is available
-        _trackingSupported = (server.isTracking && eyeAvailable, server.isTracking && expressionAvailable);
-        return _trackingSupported;
+            //... Initializing module. Modify state tuple as needed (or use bool contexts to determine what should be initialized).
+            server = new iFacialMocapServer(ref Logger);
+            server.Connect();
+            // only initialize what is available
+            _trackingSupported = (server.isTracking && eyeAvailable, server.isTracking && expressionAvailable);
+            return _trackingSupported;
+        }
     }
 
     // Polls data from the tracking interface.
@@ -74,10 +119,10 @@ public class iFacialMocapTrackingInterface : ExtTrackingModule
         //UnifiedTracking.Data.Eye.Right.Gaze.y = server.FaceData.BlendValue("eyeLookUp_R") - server.FaceData.BlendValue("eyeLookDown_R");
 
         // coordinate system is all wacky
-        UnifiedTracking.Data.Eye.Left.Gaze.x = MathF.Tan(server.FaceData.leftEye[1] / 90.0f); // normalized range of -45 to 45 degrees, tan function
-        UnifiedTracking.Data.Eye.Left.Gaze.y = -MathF.Tan(server.FaceData.leftEye[0] / 90.0f);
-        UnifiedTracking.Data.Eye.Right.Gaze.x = MathF.Tan(server.FaceData.rightEye[1] / 90.0f);
-        UnifiedTracking.Data.Eye.Right.Gaze.y = -MathF.Tan(server.FaceData.rightEye[0] / 90.0f);
+        UnifiedTracking.Data.Eye.Left.Gaze.x = MathF.Tan(server.FaceData.leftEye[1] / 90.0f) * eyeGainX; // normalized range of -45 to 45 degrees, tan function
+        UnifiedTracking.Data.Eye.Left.Gaze.y = -MathF.Tan(server.FaceData.leftEye[0] / 90.0f) * eyeGainY;
+        UnifiedTracking.Data.Eye.Right.Gaze.x = MathF.Tan(server.FaceData.rightEye[1] / 90.0f) * eyeGainX;
+        UnifiedTracking.Data.Eye.Right.Gaze.y = -MathF.Tan(server.FaceData.rightEye[0] / 90.0f) * eyeGainY;
         #endregion
         #region Eye Openness
         UnifiedTracking.Data.Eye.Left.Openness = 1.0f - (float)Math.Max(0, Math.Min(1, server.FaceData.BlendValue("eyeBlink_R") +
